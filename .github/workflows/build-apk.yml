@@ -1,3 +1,4 @@
+
 name: ABIT NEPAL WAR APK Builder
 
 on:
@@ -6,7 +7,7 @@ on:
     branches:
       - main
     paths:
-      - '*.zip'
+      - '**.zip'
       - '.github/workflows/build-apk.yml'
 
 permissions:
@@ -27,52 +28,50 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK
+      - name: Configure Android SDK
         run: |
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+          echo "/usr/local/lib/android/sdk/platform-tools" >> "$GITHUB_PATH"
+          SDKMANAGER=$(find /usr/local/lib/android/sdk/cmdline-tools -type f -name sdkmanager | head -n 1)
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found"
+            exit 1
+          fi
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Extract Game ZIP
         run: |
           mkdir -p extracted
-
-          ZIP=$(find . -maxdepth 2 -type f -iname '*.zip' | head -n 1)
-
+          ZIP=$(find . -type f -iname '*.zip' -not -path './.git/*' | head -n 1)
           if [ -z "$ZIP" ]; then
             echo "ERROR: Game ZIP not found"
             exit 1
           fi
-
-          echo "Extracting $ZIP"
           unzip -q "$ZIP" -d extracted
 
       - name: Find Android Project
         run: |
-          PROJECT=$(find extracted -type f -name settings.gradle.kts -o -name settings.gradle | head -n 1)
-
+          PROJECT=$(find extracted -type f \( -name settings.gradle.kts -o -name settings.gradle \) | head -n 1)
           if [ -z "$PROJECT" ]; then
             echo "ERROR: Android Gradle project not found"
-            find extracted -maxdepth 4 -type f | head -100
+            find extracted -maxdepth 5 -type f | head -100
             exit 1
           fi
-
           DIR=$(dirname "$PROJECT")
           echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
-          echo "Project found: $DIR"
+          if [ ! -f "$DIR/gradlew" ]; then
+            echo "ERROR: Gradle wrapper missing"
+            exit 1
+          fi
 
       - name: Build APK
         run: |
           cd "$PROJECT_DIR"
-
-          if [ -f gradlew ]; then
-            chmod +x gradlew
-            ./gradlew --no-daemon assembleDebug
-          else
-            echo "ERROR: Gradle wrapper missing"
-            exit 1
-          fi
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
