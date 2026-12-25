@@ -1,5 +1,5 @@
 
-name: ABIT NEPAL WAR JS Firebase APK Builder
+name: ABIT NEPAL WAR Android APK Builder
 
 on:
   workflow_dispatch:
@@ -26,165 +26,89 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK Manually
+      - name: Setup Android SDK
         shell: bash
         run: |
           set -e
-
-          SDK="$ANDROID_HOME"
-          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
-
-          if [ ! -f "$SDKMANAGER" ]; then
-            SDKMANAGER=$(find "$SDK/cmdline-tools" \
-              -type f -name sdkmanager | head -n 1)
-          fi
-
-          if [ -z "$SDKMANAGER" ] || [ ! -f "$SDKMANAGER" ]; then
-            echo "ERROR: sdkmanager not found"
-            exit 1
-          fi
-
-          echo "Using: $SDKMANAGER"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
 
           "$SDKMANAGER" \
             "platform-tools" \
+            "platforms;android-34" \
             "platforms;android-35" \
+            "build-tools;34.0.0" \
             "build-tools;35.0.0"
 
-          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
-
-      - name: Extract Game ZIP
+      - name: Extract Android Project
         shell: bash
         run: |
           set -e
 
-          ZIP=$(find . -maxdepth 2 -type f -iname '*.zip' \
-            -not -path './.git/*' | head -n 1)
+          ZIP="./AbitNepalWar_v3.zip"
 
-          if [ -z "$ZIP" ]; then
-            echo "ERROR: Game ZIP not found"
+          if [ ! -f "$ZIP" ]; then
+            echo "ERROR: AbitNepalWar_v3.zip not found"
             exit 1
           fi
-
-          echo "Selected ZIP: $ZIP"
 
           mkdir -p extracted
           unzip -oq "$ZIP" -d extracted
 
-          echo "========== ZIP CONTENTS =========="
-          find extracted -maxdepth 5 -type f | head -200
+          PROJECT=$(find extracted -type f -name gradlew \
+            -not -name gradlew.bat | head -n 1)
 
-      - name: Detect Web Game
-        shell: bash
-        run: |
-          set -e
-
-          HTML=$(find extracted -type f \
-            -iname 'index.html' | head -n 1)
-
-          if [ -z "$HTML" ]; then
-            echo "ERROR: index.html not found in ZIP"
+          if [ -z "$PROJECT" ]; then
+            echo "ERROR: Android Gradle project not found"
+            find extracted -maxdepth 5 -type f
             exit 1
           fi
 
-          GAME_DIR=$(dirname "$HTML")
+          PROJECT_DIR=$(dirname "$PROJECT")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "GAME_DIR=$GAME_DIR" >> "$GITHUB_ENV"
-          echo "Detected: $GAME_DIR"
+          echo "Android project: $PROJECT_DIR"
+          ls -la "$PROJECT_DIR"
 
-      - name: Install JavaScript Packages
+      - name: Build Debug APK
         shell: bash
         run: |
           set -e
-          cd "$GAME_DIR"
-
-          if [ ! -f package.json ]; then
-            npm init -y
-          fi
-
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install
-          fi
-
-      - name: Build Web Game
-        shell: bash
-        run: |
-          set -e
-          cd "$GAME_DIR"
-
-          if node -e "process.exit(require('./package.json').scripts?.build ? 0 : 1)"; then
-            npm run build
-          fi
-
-          if [ -f dist/index.html ]; then
-            WEB_DIR="dist"
-          elif [ -f build/index.html ]; then
-            WEB_DIR="build"
-          elif [ -f www/index.html ]; then
-            WEB_DIR="www"
-          elif [ -f index.html ]; then
-            WEB_DIR="."
-          else
-            echo "ERROR: Built index.html not found"
-            find . -maxdepth 5 -type f | head -150
-            exit 1
-          fi
-
-          echo "WEB_DIR=$WEB_DIR" >> "$GITHUB_ENV"
-
-      - name: Configure Capacitor
-        shell: bash
-        run: |
-          set -e
-          cd "$GAME_DIR"
-
-          npm install @capacitor/core@6 @capacitor/android@6
-          npm install --save-dev @capacitor/cli@6
-
-          node --input-type=module <<'EOF'
-          import fs from 'node:fs';
-
-          fs.writeFileSync(
-            'capacitor.config.json',
-            JSON.stringify({
-              appId: 'com.abit.nepalwar',
-              appName: 'ABIT NEPAL WAR',
-              webDir: process.env.WEB_DIR
-            }, null, 2)
-          );
-          EOF
-
-          npx cap add android
-          npx cap sync android
-
-      - name: Build APK
-        shell: bash
-        run: |
-          set -e
-          cd "$GAME_DIR/android"
+          cd "$PROJECT_DIR"
 
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+
+          ./gradlew assembleDebug \
+            --no-daemon \
+            --stacktrace
+
+      - name: Find APK
+        shell: bash
+        run: |
+          set -e
+
+          APK=$(find "$PROJECT_DIR" -type f \
+            -path '*/build/outputs/apk/debug/*.apk' | head -n 1)
+
+          if [ -z "$APK" ]; then
+            echo "ERROR: APK file not generated"
+            exit 1
+          fi
+
+          mkdir -p output
+          cp "$APK" output/ABIT-NEPAL-WAR.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: ABIT-NEPAL-WAR-APK
-          path: ${{ env.GAME_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
+          path: output/ABIT-NEPAL-WAR.apk
           if-no-files-found: error
           
