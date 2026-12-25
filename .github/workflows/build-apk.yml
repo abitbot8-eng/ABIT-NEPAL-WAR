@@ -1,3 +1,4 @@
+
 name: ABIT NEPAL WAR JS Firebase APK Builder
 
 on:
@@ -14,7 +15,7 @@ permissions:
 
 jobs:
   build:
-    name: Build JS Firebase Android APK
+    name: Build ABIT NEPAL WAR APK
     runs-on: ubuntu-latest
 
     steps:
@@ -32,40 +33,23 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK Manually
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK Packages
         run: |
-          echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
-
-          SDKMANAGER="/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager"
-
-          if [ ! -f "$SDKMANAGER" ]; then
-            SDKMANAGER=$(find /usr/local/lib/android/sdk/cmdline-tools -type f -name sdkmanager | head -n 1)
-          fi
-
-          if [ -z "$SDKMANAGER" ] || [ ! -f "$SDKMANAGER" ]; then
-            echo "ERROR: sdkmanager not found"
-            exit 1
-          fi
-
-          echo "Using SDK Manager: $SDKMANAGER"
-
-          yes | "$SDKMANAGER" --licenses >/dev/null || true
-
-          "$SDKMANAGER" --install \
+          sdkmanager --install \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-          echo "/usr/local/lib/android/sdk/platform-tools" >> "$GITHUB_PATH"
-
-      - name: Extract Latest Game ZIP
+      - name: Extract Game ZIP
+        shell: bash
         run: |
-          mkdir -p extracted
+          set -e
 
           ZIP=$(find . -maxdepth 2 -type f -iname '*.zip' \
-            -not -path './.git/*' \
-            -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-)
+            -not -path './.git/*' | head -n 1)
 
           if [ -z "$ZIP" ]; then
             echo "ERROR: Game ZIP not found"
@@ -73,39 +57,41 @@ jobs:
           fi
 
           echo "Selected ZIP: $ZIP"
-          unzip -q "$ZIP" -d extracted
+          mkdir -p extracted
+          unzip -oq "$ZIP" -d extracted
 
-      - name: Detect JavaScript Project
+          echo "========== ZIP FILE LIST =========="
+          find extracted -maxdepth 5 -type f | head -200
+
+      - name: Detect Actual Web Game
+        shell: bash
         run: |
-          GAME_DIR=""
+          set -e
 
-          while IFS= read -r FILE; do
-            DIR=$(dirname "$FILE")
+          HTML=$(find extracted -type f \
+            \( -iname 'index.html' -o -iname '*.html' \) \
+            | head -n 1)
 
-            if [ -f "$DIR/package.json" ]; then
-              GAME_DIR="$DIR"
-              break
-            fi
-          done < <(find extracted -type f -name package.json)
-
-          if [ -z "$GAME_DIR" ]; then
-            GAME_DIR=$(dirname "$(find extracted -type f -name index.html | head -n 1)")
-          fi
-
-          if [ -z "$GAME_DIR" ] || [ "$GAME_DIR" = "extracted" ] && [ ! -f "$GAME_DIR/index.html" ]; then
-            echo "ERROR: JavaScript project not detected"
-            find extracted -maxdepth 5 -type f | head -100
+          if [ -z "$HTML" ]; then
+            echo "ERROR: No HTML entry file found inside ZIP."
+            echo "The ZIP may not contain a browser-ready game."
             exit 1
           fi
 
+          GAME_DIR=$(dirname "$HTML")
+
+          if [ "$(basename "$HTML")" != "index.html" ]; then
+            cp "$HTML" "$GAME_DIR/index.html"
+          fi
+
           echo "GAME_DIR=$GAME_DIR" >> "$GITHUB_ENV"
-          echo "Detected project: $GAME_DIR"
+          echo "Detected HTML: $HTML"
+          echo "Game folder: $GAME_DIR"
 
-          echo "========== PROJECT FILES =========="
-          ls -la "$GAME_DIR"
-
-      - name: Install JavaScript Packages
+      - name: Prepare JavaScript Project
+        shell: bash
         run: |
+          set -e
           cd "$GAME_DIR"
 
           if [ ! -f package.json ]; then
@@ -119,10 +105,14 @@ jobs:
           fi
 
       - name: Build Web Game
+        shell: bash
         run: |
+          set -e
           cd "$GAME_DIR"
 
-          npm run build --if-present
+          if node -e "process.exit(require('./package.json').scripts?.build ? 0 : 1)"; then
+            npm run build
+          fi
 
           if [ -f dist/index.html ]; then
             WEB_DIR="dist"
@@ -133,8 +123,8 @@ jobs:
           elif [ -f index.html ]; then
             WEB_DIR="."
           else
-            echo "ERROR: Game index.html not found after build"
-            find . -maxdepth 4 -name index.html
+            echo "ERROR: No index.html found after build."
+            find . -maxdepth 5 -type f | head -150
             exit 1
           fi
 
@@ -142,47 +132,47 @@ jobs:
           echo "Web output: $WEB_DIR"
 
       - name: Configure Capacitor
+        shell: bash
         run: |
+          set -e
           cd "$GAME_DIR"
 
-          npm install @capacitor/core@7 @capacitor/android@7 @capacitor/cli@7
+          npm install @capacitor/core@6 @capacitor/android@6
+          npm install --save-dev @capacitor/cli@6
 
-          if [ ! -f capacitor.config.json ] && \
-             [ ! -f capacitor.config.ts ] && \
-             [ ! -f capacitor.config.js ]; then
+          node --input-type=module <<'EOF'
+          import fs from 'node:fs';
 
-            cat > capacitor.config.json <<'EOF'
-          {
-            "appId": "com.abit.nepalwar",
-            "appName": "ABIT NEPAL WAR",
-            "webDir": "dist"
-          }
+          const config = {
+            appId: 'com.abit.nepalwar',
+            appName: 'ABIT NEPAL WAR',
+            webDir: process.env.WEB_DIR
+          };
+
+          fs.writeFileSync(
+            'capacitor.config.json',
+            JSON.stringify(config, null, 2)
+          );
           EOF
 
-            if [ "$WEB_DIR" != "dist" ]; then
-              node -e "const fs=require('fs');const p='capacitor.config.json';const c=JSON.parse(fs.readFileSync(p));c.webDir=process.env.WEB_DIR;fs.writeFileSync(p,JSON.stringify(c,null,2));"
-            fi
-          fi
-
-          if [ ! -d android ]; then
-            npx cap add android
-          fi
-
+          npx cap add android
           npx cap sync android
 
       - name: Build Android APK
+        shell: bash
         run: |
+          set -e
           cd "$GAME_DIR/android"
 
           chmod +x gradlew
-
-          ./gradlew --no-daemon --stacktrace assembleDebug
+          ./gradlew assembleDebug \
+            --no-daemon \
+            --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: ABIT-NEPAL-WAR-JS-APK
-          path: '**/build/outputs/apk/debug/*.apk'
+          name: ABIT-NEPAL-WAR-APK
+          path: ${{ env.GAME_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-          retention-days: 14
           
