@@ -1,4 +1,5 @@
-name: ABIT NEPAL WAR APK Builder
+
+name: ABIT NEPAL WAR JS Firebase APK Builder
 
 on:
   workflow_dispatch:
@@ -14,107 +15,131 @@ permissions:
 
 jobs:
   build:
-    name: Build Android APK
+    name: Build JavaScript Game APK
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: ''
+
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
-      - name: Configure Android SDK
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK Packages
         run: |
-          echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
-          echo "/usr/local/lib/android/sdk/platform-tools" >> "$GITHUB_PATH"
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          yes | sdkmanager --licenses >/dev/null || true
 
-          SDKMANAGER=$(find /usr/local/lib/android/sdk/cmdline-tools -type f -name sdkmanager | head -n 1)
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "ERROR: sdkmanager not found"
-            exit 1
-          fi
-
-          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
-          yes | "$SDKMANAGER" --licenses >/dev/null || true
-
-          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-
-      - name: Extract Game ZIP
+      - name: Extract New Game ZIP
         run: |
           mkdir -p extracted
-
-          ZIP=$(find . -type f -iname '*.zip' -not -path './.git/*' | head -n 1)
+          ZIP=$(find . -maxdepth 2 -type f -iname '*.zip' -not -path './.git/*' | head -n 1)
 
           if [ -z "$ZIP" ]; then
-            echo "ERROR: Game ZIP not found"
+            echo "ERROR: ZIP file not found"
             exit 1
           fi
 
-          echo "Extracting: $ZIP"
+          echo "Using ZIP: $ZIP"
           unzip -q "$ZIP" -d extracted
 
-      - name: Find Android Project
+      - name: Find JavaScript Game
         run: |
-          PROJECT=$(find extracted -type f \( -name settings.gradle.kts -o -name settings.gradle \) | head -n 1)
+          GAME_DIR=$(find extracted -type f \( -name package.json -o -name index.html \) | head -n 1 | xargs -r dirname)
 
-          if [ -z "$PROJECT" ]; then
-            echo "ERROR: Android Gradle project not found"
-            find extracted -maxdepth 5 -type f | head -100
+          if [ -z "$GAME_DIR" ]; then
+            echo "ERROR: JavaScript game files not found"
+            find extracted -maxdepth 4 -type f | head -100
             exit 1
           fi
 
-          DIR=$(dirname "$PROJECT")
-          echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
+          echo "GAME_DIR=$GAME_DIR" >> "$GITHUB_ENV"
+          echo "Game directory: $GAME_DIR"
 
-          if [ ! -f "$DIR/gradlew" ]; then
-            echo "ERROR: Gradle wrapper missing"
-            exit 1
+      - name: Install JavaScript Dependencies
+        run: |
+          cd "$GAME_DIR"
+
+          if [ ! -f package.json ]; then
+            npm init -y
           fi
 
-          echo "Project found: $DIR"
-
-      - name: Check Firebase Setup
-        run: |
-          echo "========== APP GRADLE CONFIG =========="
-
-          for f in "$PROJECT_DIR/app/build.gradle" "$PROJECT_DIR/app/build.gradle.kts"; do
-            if [ -f "$f" ]; then
-              grep -nE 'plugins|id\\(|alias\\(|namespace|applicationId|compileSdk|minSdk|targetSdk|firebase|google-services|implementation' "$f" || true
-            fi
-          done
-
-          echo "========== ROOT GRADLE CONFIG =========="
-
-          for f in "$PROJECT_DIR/build.gradle" "$PROJECT_DIR/build.gradle.kts" "$PROJECT_DIR/settings.gradle" "$PROJECT_DIR/settings.gradle.kts"; do
-            if [ -f "$f" ]; then
-              grep -nE 'plugins|id\\(|alias\\(|google-services|firebase|version' "$f" || true
-            fi
-          done
-
-          echo "========== FIREBASE JSON STATUS =========="
-
-          if [ -f "$PROJECT_DIR/app/google-services.json" ]; then
-            echo "Firebase JSON already exists in project."
+          if [ -f package-lock.json ]; then
+            npm ci
           else
-            echo "Firebase JSON not yet added to project."
+            npm install
           fi
 
-      - name: Build APK
+      - name: Build JavaScript Game
         run: |
-          cd "$PROJECT_DIR"
+          cd "$GAME_DIR"
+          npm run build --if-present
+
+          if [ -d dist ] && [ -f dist/index.html ]; then
+            WEB_DIR=dist
+          elif [ -d build ] && [ -f build/index.html ]; then
+            WEB_DIR=build
+          elif [ -d www ] && [ -f www/index.html ]; then
+            WEB_DIR=www
+          elif [ -f index.html ]; then
+            WEB_DIR=.
+          else
+            echo "ERROR: Built index.html not found"
+            find . -maxdepth 3 -name index.html
+            exit 1
+          fi
+
+          echo "WEB_DIR=$WEB_DIR" >> "$GITHUB_ENV"
+          echo "Web directory: $WEB_DIR"
+
+      - name: Prepare Capacitor Android
+        run: |
+          cd "$GAME_DIR"
+
+          npm install @capacitor/core@7 @capacitor/android@7 @capacitor/cli@7
+
+          if [ ! -f capacitor.config.json ] && \
+             [ ! -f capacitor.config.ts ] && \
+             [ ! -f capacitor.config.js ]; then
+
+            cat > capacitor.config.json <<EOF
+          {
+            "appId": "com.abit.nepalwar",
+            "appName": "ABIT NEPAL WAR",
+            "webDir": "$WEB_DIR"
+          }
+          EOF
+          fi
+
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+
+          npx cap sync android
+
+      - name: Build Android APK
+        run: |
+          cd "$GAME_DIR/android"
           chmod +x gradlew
           ./gradlew --no-daemon --stacktrace assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: ABIT-NEPAL-WAR-APK
-          path: extracted/**/build/outputs/apk/debug/*.apk
+          name: ABIT-NEPAL-WAR-JS-APK
+          path: '**/build/outputs/apk/debug/*.apk'
           if-no-files-found: error
           retention-days: 14
+          
