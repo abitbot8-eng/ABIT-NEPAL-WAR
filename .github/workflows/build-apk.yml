@@ -18,6 +18,10 @@ jobs:
     name: Build ABIT NEPAL WAR APK
     runs-on: ubuntu-latest
 
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -33,15 +37,34 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK Packages
+      - name: Setup Android SDK Manually
+        shell: bash
         run: |
-          sdkmanager --install \
+          set -e
+
+          SDK="$ANDROID_HOME"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+
+          if [ ! -f "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$SDK/cmdline-tools" \
+              -type f -name sdkmanager | head -n 1)
+          fi
+
+          if [ -z "$SDKMANAGER" ] || [ ! -f "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found"
+            exit 1
+          fi
+
+          echo "Using: $SDKMANAGER"
+
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+
+          "$SDKMANAGER" \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
+
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
 
       - name: Extract Game ZIP
         shell: bash
@@ -57,38 +80,32 @@ jobs:
           fi
 
           echo "Selected ZIP: $ZIP"
+
           mkdir -p extracted
           unzip -oq "$ZIP" -d extracted
 
-          echo "========== ZIP FILE LIST =========="
+          echo "========== ZIP CONTENTS =========="
           find extracted -maxdepth 5 -type f | head -200
 
-      - name: Detect Actual Web Game
+      - name: Detect Web Game
         shell: bash
         run: |
           set -e
 
           HTML=$(find extracted -type f \
-            \( -iname 'index.html' -o -iname '*.html' \) \
-            | head -n 1)
+            -iname 'index.html' | head -n 1)
 
           if [ -z "$HTML" ]; then
-            echo "ERROR: No HTML entry file found inside ZIP."
-            echo "The ZIP may not contain a browser-ready game."
+            echo "ERROR: index.html not found in ZIP"
             exit 1
           fi
 
           GAME_DIR=$(dirname "$HTML")
 
-          if [ "$(basename "$HTML")" != "index.html" ]; then
-            cp "$HTML" "$GAME_DIR/index.html"
-          fi
-
           echo "GAME_DIR=$GAME_DIR" >> "$GITHUB_ENV"
-          echo "Detected HTML: $HTML"
-          echo "Game folder: $GAME_DIR"
+          echo "Detected: $GAME_DIR"
 
-      - name: Prepare JavaScript Project
+      - name: Install JavaScript Packages
         shell: bash
         run: |
           set -e
@@ -123,13 +140,12 @@ jobs:
           elif [ -f index.html ]; then
             WEB_DIR="."
           else
-            echo "ERROR: No index.html found after build."
+            echo "ERROR: Built index.html not found"
             find . -maxdepth 5 -type f | head -150
             exit 1
           fi
 
           echo "WEB_DIR=$WEB_DIR" >> "$GITHUB_ENV"
-          echo "Web output: $WEB_DIR"
 
       - name: Configure Capacitor
         shell: bash
@@ -143,31 +159,27 @@ jobs:
           node --input-type=module <<'EOF'
           import fs from 'node:fs';
 
-          const config = {
-            appId: 'com.abit.nepalwar',
-            appName: 'ABIT NEPAL WAR',
-            webDir: process.env.WEB_DIR
-          };
-
           fs.writeFileSync(
             'capacitor.config.json',
-            JSON.stringify(config, null, 2)
+            JSON.stringify({
+              appId: 'com.abit.nepalwar',
+              appName: 'ABIT NEPAL WAR',
+              webDir: process.env.WEB_DIR
+            }, null, 2)
           );
           EOF
 
           npx cap add android
           npx cap sync android
 
-      - name: Build Android APK
+      - name: Build APK
         shell: bash
         run: |
           set -e
           cd "$GAME_DIR/android"
 
           chmod +x gradlew
-          ./gradlew assembleDebug \
-            --no-daemon \
-            --stacktrace
+          ./gradlew assembleDebug --no-daemon
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
