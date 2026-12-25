@@ -52,12 +52,23 @@ jobs:
         run: |
           set -e
 
-          ZIP="./AbitNepalWar_v3.zip"
+          mapfile -t ZIPS < <(
+            find . -maxdepth 1 -type f -iname '*.zip' -printf '%f\n' | sort
+          )
 
-          if [ ! -f "$ZIP" ]; then
-            echo "ERROR: AbitNepalWar_v3.zip not found"
+          if [ "${#ZIPS[@]}" -eq 0 ]; then
+            echo "ERROR: No ZIP file found!"
             exit 1
           fi
+
+          if [ "${#ZIPS[@]}" -ne 1 ]; then
+            echo "ERROR: Keep only ONE project ZIP in repository root."
+            printf '%s\n' "${ZIPS[@]}"
+            exit 1
+          fi
+
+          ZIP="./${ZIPS[0]}"
+          echo "Using ZIP: $ZIP"
 
           mkdir -p extracted
           unzip -oq "$ZIP" -d extracted
@@ -66,15 +77,15 @@ jobs:
             -not -name gradlew.bat | head -n 1)
 
           if [ -z "$PROJECT" ]; then
-            echo "ERROR: Android Gradle project not found"
-            find extracted -maxdepth 5 -type f
+            echo "ERROR: Android project with gradlew not found!"
+            find extracted -maxdepth 5 -type f | head -n 100
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$PROJECT")
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Android project: $PROJECT_DIR"
+          echo "Project found: $PROJECT_DIR"
           ls -la "$PROJECT_DIR"
 
       - name: Build Debug APK
@@ -98,12 +109,14 @@ jobs:
             -path '*/build/outputs/apk/debug/*.apk' | head -n 1)
 
           if [ -z "$APK" ]; then
-            echo "ERROR: APK file not generated"
+            echo "ERROR: APK not generated!"
             exit 1
           fi
 
           mkdir -p output
           cp "$APK" output/ABIT-NEPAL-WAR.apk
+
+          echo "APK successfully prepared!"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
